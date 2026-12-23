@@ -1,6 +1,6 @@
 // Markup Carry-Over: keeps a copy of the tool on the device so it opens without internet.
 // Change VERSION whenever you upload a new index.html, so devices pick up the update.
-const VERSION = 'v1.02-1';
+const VERSION = 'v1.03-3';
 const CACHE = 'markup-carry-over-' + VERSION;
 const FILES = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
 

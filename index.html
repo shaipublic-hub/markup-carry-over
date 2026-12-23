@@ -192,7 +192,7 @@ td.txt{color:var(--muted);max-width:420px}
 
 <div class="page">
   <div class="runhead">
-    <span class="brand">Markup Carry-Over <span class="ver" title="Tool version">V1.02</span></span>
+    <span class="brand">Markup Carry-Over <span class="ver" title="Tool version">V1.03</span></span>
     <span class="private"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg>Processed on this device</span>
   </div>
 
@@ -276,7 +276,7 @@ td.txt{color:var(--muted);max-width:420px}
     <div class="err" id="errText" hidden></div>
   </section>
 
-  <section class="sec">
+  <section class="sec" id="reportSec" hidden>
     <div class="sec-head"><span class="n">3</span><h2>Transfer report</h2></div>
     <div class="report" id="results">
       <div class="rep-head"><h3 id="resTitle">FCOM 737 · 9.26 → 11.26</h3><span class="example" id="exampleTag">Example</span></div>
@@ -391,7 +391,7 @@ function setFile(which, f){
   files[which]=f;
   $(which+'Name').textContent=f.name; $(which+'Meta').textContent=fmtSize(f.size);
   $(which==='old'?'slotOld':'slotNew').classList.add('filled'); $(which+'State').textContent='Loaded';
-  chain=null; setRunState(); hideErr();
+  chain=null; output=null; $('reportSec').hidden=true; $('saveBtn').disabled=true; setRunState(); hideErr();
 }
 for(const [w,slot,inp] of [['old','slotOld','fileOld'],['new','slotNew','fileNew']]){
   $(inp).addEventListener('change',e=>setFile(w,e.target.files[0]));
@@ -415,7 +415,8 @@ function textCache(doc){
     const items=[];
     for(const it of tc.items){ if(!it.str||!it.str.trim()) continue;
       const t=it.transform, h=it.height||Math.abs(t[3])||8;
-      items.push({s:it.str, x:t[4], y:t[5], x2:t[4]+it.width, y2:t[5]+h, yb:t[5]-0.25*h});
+      const sty=tc.styles&&tc.styles[it.fontName];
+      items.push({s:it.str, x:t[4], y:t[5], x2:t[4]+it.width, y2:t[5]+h, yb:t[5]-0.25*h, ff:(sty&&sty.fontFamily)||'serif'});
     }
     items.key=key(items); {const w=(items.map(i=>i.s).join(' ').toLowerCase().match(/[\p{L}\p{N}]+/gu)||[]);items.sh=new Set();for(let k=0;k+2<w.length;k++)items.sh.add(w[k]+' '+w[k+1]+' '+w[k+2])} items.tkey=items.map(i=>i.s).join('').replace(/\s+/g,''); items.byS=new Map(); for(const it of items){if(!items.byS.has(it.s))items.byS.set(it.s,[]);items.byS.get(it.s).push(it)}
     p.cleanup(); c.set(i,items); return items;
@@ -493,10 +494,11 @@ async function run(mode){
     const oT=textCache(oldJs), nT=textCache(newJs);
     const oPages=oldLib.getPages(), nPages=newLib.getPages();
 
-    // collect markups
-    const list=[];
+    // collect markups (identical copies on the same page are carried once)
+    const list=[]; let dupSkipped=0;
     oPages.forEach((pg,pi)=>{
       const annots=pg.node.Annots(); if(!annots) return;
+      const seenFp=new Set();
       for(let k=0;k<annots.size();k++){
         const ref=annots.get(k); const d=oldLib.context.lookup(ref);
         if(!(d instanceof L.PDFDict)) continue;
@@ -505,9 +507,17 @@ async function run(mode){
         const r=arrNums(d.lookup(L.PDFName.of('Rect')));
         const qp=d.lookup(L.PDFName.of('QuadPoints')); const quads=[];
         if(qp instanceof L.PDFArray){const q=arrNums(qp);for(let j=0;j+7<q.length;j+=8){const xs=[q[j],q[j+2],q[j+4],q[j+6]],ys=[q[j+1],q[j+3],q[j+5],q[j+7]];quads.push([Math.min(...xs),Math.min(...ys),Math.max(...xs),Math.max(...ys)])}}
+        const fpk=markFp(d,st); if(seenFp.has(fpk)){dupSkipped++;continue} seenFp.add(fpk);
         list.push({pi,d,st,quads,rect:[Math.min(r[0],r[2]),Math.min(r[1],r[3]),Math.max(r[0],r[2]),Math.max(r[1],r[3])]});
       }
     });
+    const newFps=new Map(); // fingerprints of markups already on each new page
+    function pageFps(t){
+      if(newFps.has(t)) return newFps.get(t);
+      const set=new Set(), an=nPages[t].node.Annots();
+      if(an) for(let k=0;k<an.size();k++){const d=newLib.context.lookup(an.get(k)); if(d instanceof L.PDFDict){const st=nameOf(d.lookup(L.PDFName.of('Subtype'))); if(MARKUP.has(st)) set.add(markFp(d,st))}}
+      newFps.set(t,set); return set;
+    }
     if(mode==='markups'&&!list.length) throw new Error('No markups were found in the first file. Check that you put the marked-up PDF in slot 1.');
     if(mode==='bookmarks'&&!readOutline(oldLib).items.length) throw new Error('No bookmarks were found in the first file. Check that you put the marked-up PDF in slot 1.');
     if(mode!=='markups') list.length=0;
@@ -531,7 +541,9 @@ async function run(mode){
       for(const h of os) for(const q of (index.get(h)||[])) cnt.set(q,(cnt.get(q)||0)+1);
       const out=[];
       for(const [q,c] of cnt){const ns=(await nT(q)).sh.size;const sc=c/Math.max(1,os.size+ns-c);if(sc>=0.15)out.push({q,sc})}
-      return out.sort((a,b)=>b.sc-a.sc||Math.abs(a.q-pi)-Math.abs(b.q-pi)).slice(0,3);
+      const top=out.sort((a,b)=>b.sc-a.sc||Math.abs(a.q-pi)-Math.abs(b.q-pi)).slice(0,3);
+      if(top.length) for(const q of [top[0].q-1,top[0].q+1]) if(q>=0&&q<nPages.length&&!top.some(c=>c.q===q)) top.push({q,sc:0});
+      return top;
     }
     results=mode==='markups'?[]:(prev?prev.results:[]); let done=0;
     for(const m of list){
@@ -554,8 +566,26 @@ async function run(mode){
         let hit=anchor.length?await locate(anchor,cands.map(c=>c.q),nT):null;
         if(!hit&&TEXTMARK.has(m.st)&&anchorText.length>=40) hit=await locate(anchor,[...Array(nPages.length).keys()],nT); // long, distinctive text only
         let reflow=null;
-        if(!hit&&TEXTMARK.has(m.st)&&text) reflow=await reflowFind(text,m,cands.map(c=>c.q).concat(m.pi<nPages.length?[m.pi]:[]),nT);
-        if(reflow){
+        const grpPages=m.grp&&m.grp.last?[m.grp.last.page]:[], oy=(m.rect[1]+m.rect[3])/2;
+        const expY=m.grp&&m.grp.last?m.grp.last.ny+(oy-m.grp.last.oy):null; // where the previous line of the same highlight went
+        if(hit&&m.grp&&m.grp.last&&hit.multi){const h2=await locate(anchor,[m.grp.last.page],nT,expY-oy); if(h2) hit=h2}
+        const pgs=[...grpPages,...cands.map(c=>c.q),...(m.pi<nPages.length?[m.pi]:[])];
+        const nTok=text?text.split(/\s+/).map(normW).filter(Boolean).length:0;
+        const lone=m.sub&&!(m.grp&&m.grp.last); // a line of a split highlight with no placed line above it
+        const shortCut=m.sub&&nTok<=3&&!(m.grp&&m.grp.last&&m.grp.last.idx===m.idx-1); // a very short line needs the line right above it placed
+        if(shortCut) hit=null;
+        if(!hit&&TEXTMARK.has(m.st)&&text&&!(lone&&nTok<3)&&!shortCut){
+          reflow=await reflowFind(text,m,pgs,nT,expY);
+          if(reflow&&m.sub&&expY!=null){const r=reflow.rects[0]; if(reflow.page!==m.grp.last.page||Math.abs((r[1]+r[3])/2-expY)>40) reflow=null} // keep the lines of one highlight together
+        }
+        let fuzzy=null;
+        if(!hit&&!reflow&&TEXTMARK.has(m.st)&&text&&!lone&&(fuzzy=await fuzzyFind(text,m.sub?[m.grp.last.page]:pgs,nT,expY!=null?expY:oy,m.sub?8:12,m.sub?40:null))){
+          target=fuzzy.page;res.moved=true;res.reflow=fuzzy.rects;res.status='warn';
+          res.label='wording changed · placed on p.'+(target+1)+' · check';
+        } else if(!hit&&!reflow&&TEXTMARK.has(m.st)&&text&&m.sub&&m.grp&&m.grp.last&&(fuzzy=await partialFind(text,m.grp.last.page,expY,nT))){
+          target=fuzzy.page;res.moved=true;res.reflow=fuzzy.rects;res.status='warn';
+          res.label='partly placed on p.'+(target+1)+' (words changed) · check';
+        } else if(reflow){
           target=reflow.page;res.moved=true;res.reflow=reflow.rects;res.status=reflow.trimmed||reflow.multi?'warn':'ok';
           res.label='re-flowed on p.'+(target+1)+(res.status==='warn'?' · check':'');
         } else if(!hit&&!TEXTMARK.has(m.st)&&anchor.length&&(hit=await wordAnchor(anchor,m,cands.map(c=>c.q),nT))){
@@ -570,15 +600,17 @@ async function run(mode){
         } else if(!anchor.length&&m.pi<nPages.length){
           target=m.pi;res.status='warn';res.label='page changed · check';
         } else if(TEXTMARK.has(m.st)&&m.quads.length>1&&!m.sub){ // a multi-line highlight that no longer matches as a whole: place each line on its own
-          for(const q of m.quads){
+          const grp={last:null};
+          [...m.quads].sort((a,b)=>b[1]-a[1]||a[0]-b[0]).forEach((q,idx)=>{ // top line first
             const sd=m.d.clone(oldLib.context);
             reshapeTextMark(sd,oldLib.context,[q],m.st,m.d);
-            list.push({pi:m.pi,d:sd,st:m.st,quads:[q],rect:q,sub:true});
-          }
+            list.push({pi:m.pi,d:sd,st:m.st,quads:[q],rect:q,sub:true,grp,idx});
+          });
           continue;
         } else {res.status='bad';res.label=anchor.length?'text not found':'page gone';results.push(res);continue}
       }
       res.newPage=target+1;
+      if(m.grp){const oy=(m.rect[1]+m.rect[3])/2; let ny=oy+(res.dy||0); if(res.reflow&&res.reflow.length){const r=res.reflow[0];ny=(r[1]+r[3])/2} m.grp.last={oy,ny,page:target,idx:m.idx}}
       const clone=m.d.clone(oldLib.context);
       for(const k of ['P','Popup','IRT','Parent','StructParent']) clone.delete(L.PDFName.of(k));
       const nd=copier.copy(clone); hexify(nd);
@@ -591,6 +623,9 @@ async function run(mode){
       if(res.dx||res.dy) shiftDict(nd,newLib.context,res.dx,res.dy);
       if(res.reflow) reshapeTextMark(nd,newLib.context,res.reflow,m.st,m.d);
       nd.set(L.PDFName.of('P'),nPages[target].ref);
+      const fpn=markFp(nd,m.st), have=pageFps(target);
+      if(have.has(fpn)){res.label+=' · already in new file';results.push(res);continue}
+      have.add(fpn);
       const nref=newLib.context.register(nd);
       nPages[target].node.addAnnot(nref);
       const pop=m.d.lookup(L.PDFName.of('Popup'));
@@ -731,21 +766,21 @@ async function run(mode){
     chain={modes,output,enc,results,bookmarks};
     outName=files.new.name.replace(/\.pdf$/i,'')+(modes.size===2?'_with_markups_and_bookmarks':modes.has('markups')?'_with_markups':'_with_bookmarks')+'.pdf';
     oldJs.destroy(); newJs.destroy();
-    prog(1,`Done · ${modes.has('markups')?results.length+' markups':'markups not transferred'} · ${modes.has('bookmarks')?bookmarks.length+' bookmarks':'bookmarks not transferred'} · ${fmtSize(output.length)}`);
+    prog(1,`Done · ${modes.has('markups')?results.length+' markups'+(dupSkipped?' ('+dupSkipped+' duplicate copies skipped)':''):'markups not transferred'} · ${modes.has('bookmarks')?bookmarks.length+' bookmarks':'bookmarks not transferred'} · ${fmtSize(output.length)}`);
     render(changed);
   }catch(e){console.error(e);showErr(e.message||String(e));failStep()}
   finally{setRunState()}
 }
 
 function near(i,count,span){const o=[];for(let d=0;d<=span;d++){if(i+d>=0&&i+d<count)o.push(i+d);if(d&&i-d>=0&&i-d<count)o.push(i-d)}return o}
-async function locate(seq,pages,nT){
+async function locate(seq,pages,nT,prefDy){ // prefDy: preferred vertical shift (keeps the lines of one highlight together)
   for(const q of pages){
     const items=await nT(q); const cands=items.byS.get(seq[0].s)||[]; const hits=[];
     for(const c of cands){
       const dx=c.x-seq[0].x, dy=c.y-seq[0].y;
       if(seq.every(it=>(items.byS.get(it.s)||[]).some(n=>Math.abs(n.x-it.x-dx)<0.6&&Math.abs(n.y-it.y-dy)<0.6))) hits.push({dx,dy});
     }
-    if(hits.length){hits.sort((a,b)=>Math.hypot(a.dx,a.dy)-Math.hypot(b.dx,b.dy));return {page:q,...hits[0],multi:hits.length>1}}
+    if(hits.length){hits.sort(prefDy!=null?(a,b)=>Math.abs(a.dy-prefDy)-Math.abs(b.dy-prefDy):(a,b)=>Math.hypot(a.dx,a.dy)-Math.hypot(b.dx,b.dy));return {page:q,...hits[0],multi:hits.length>1}}
   }
   return null;
 }
@@ -787,17 +822,65 @@ function destOf(doc,d){ // -> {page, y} (page index, top of view in PDF units) o
   const y=type==='/XYZ'?num(3):(type==='/FitH'||type==='/FitBH')?num(2):type==='/FitR'?num(5):null;
   return {page:pi,y};
 }
-function wordsOf(items){ // split text runs into words with estimated positions
+const _mc=document.createElement('canvas').getContext('2d'), _mw=new Map();
+function mw(str,ff){ // width of a string in the run's font family (proportional, so 'i' is narrower than 'W')
+  const k=ff+'\u0000'+str; let v=_mw.get(k);
+  if(v===undefined){_mc.font='100px '+ff; v=_mc.measureText(str).width; if(_mw.size>300000)_mw.clear(); _mw.set(k,v)}
+  return v;
+}
+function fracAt(i,k){const ff=i.ff||'serif', tot=mw(i.s,ff); return tot>0?mw(i.s.slice(0,k),ff)/tot:k/Math.max(1,i.s.length)}
+function wordsOf(items){ // split text runs into words with positions from measured letter widths
+  if(items.__w) return items.__w;
   const out=[];
-  for(const i of items){const n=i.s.length,w=i.x2-i.x;let k=0;
-    for(const t of i.s.split(/(\s+)/)){ if(t&&!/^\s+$/.test(t)) out.push({s:t,x:i.x+w*k/n,x2:i.x+w*(k+t.length)/n,y:i.y,yb:i.yb,y2:i.y2}); k+=t.length }}
+  for(const i of items){const w=i.x2-i.x;let k=0;
+    for(const t of i.s.split(/(\s+)/)){ if(t&&!/^\s+$/.test(t)) out.push({s:t,x:i.x+w*fracAt(i,k),x2:i.x+w*fracAt(i,k+t.length),y:i.y,yb:i.yb,y2:i.y2}); k+=t.length }}
+  if(items.length>8) items.__w=out;
   return out;
 }
-const normW=t=>t.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu,'');
-async function reflowFind(text,m,pages,nT){ // find the highlighted words in the new page even if lines wrap differently
+const normW=t=>t.replace(/[\u201c\u201d\u201e\u2033]/g,'"').replace(/[\u2018\u2019]/g,"'").replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu,'').toLowerCase();
+function lcsLen(a,b){const m=a.length,n=b.length;let prev=new Array(n+1).fill(0);for(let i=1;i<=m;i++){const cur=new Array(n+1).fill(0);for(let j=1;j<=n;j++)cur[j]=a[i-1]===b[j-1]?prev[j-1]+1:Math.max(prev[j],cur[j-1]);prev=cur}return prev[n]}
+function rowsOf(seg){const rows=[];for(const w of seg){const r=rows.find(r=>Math.abs(r.y-w.y)<2); if(r){r.x=Math.min(r.x,w.x);r.x2=Math.max(r.x2,w.x2);r.yb=Math.min(r.yb,w.yb);r.y2=Math.max(r.y2,w.y2)} else rows.push({...w})}
+  return rows.map(r=>[r.x-0.5,r.yb,r.x2+0.5,r.y2+0.5])}
+function markFp(d,st){ // what makes two markups the same: kind, place, shape and text
+  const g=k=>{const v=d.lookup(L.PDFName.of(k)); return v instanceof L.PDFArray?JSON.stringify(arrNumsDeep(v)):''};
+  const c=d.lookup(L.PDFName.of('Contents'));
+  return [st,g('Rect'),g('QuadPoints'),g('InkList'),c&&c.decodeText?c.decodeText():''].join('|');
+}
+function arrNumsDeep(a){const o=[];for(let i=0;i<a.size();i++){const v=a.lookup(i);o.push(v instanceof L.PDFArray?arrNumsDeep(v):Math.round(num(v)*2)/2)}return o}
+async function partialFind(text,page,expY,nT){ // a line with words inserted or removed: mark the run of its words that survived
+  const tk=text.split(/\s+/).map(normW).filter(Boolean), n=tk.length; if(n<6) return null;
+  const W=wordsOf(await nT(page)).filter(w=>normW(w.s)&&Math.abs(w.y-expY)<=60), T=W.map(w=>normW(w.s));
+  let best=null;
+  for(let i=0;i<n;i++) for(let j=0;j<T.length;j++){
+    let k=0; while(i+k<n&&j+k<T.length&&tk[i+k]===T[j+k]) k++;
+    if(k&&(!best||k>best.k||(k===best.k&&Math.abs(W[j].y-expY)<Math.abs(W[best.j].y-expY)))) best={k,j};
+  }
+  if(!best||best.k<Math.max(5,Math.ceil(0.6*n))) return null; // most of the line must have survived
+  return {page,rects:rowsOf(W.slice(best.j,best.j+best.k))};
+}
+async function fuzzyFind(text,pages,nT,cy,minTok,near){ // the highlighted words with small wording changes ("bleed switches" -> "BLEED air switches")
+  const tk=text.split(/\s+/).map(normW).filter(Boolean); if(tk.length<(minTok||4)||tk.join(' ').length<15) return null;
+  const allow=Math.max(1,Math.round(0.1*tk.length)); // how many words may differ
+  const n=tk.length, L1=n-1; let best=null;
+  for(const q of [...new Set(pages)]){
+    const W=wordsOf(await nT(q)).filter(w=>normW(w.s)), T=W.map(w=>normW(w.s));
+    for(let s=0;s<T.length;s++){
+      const startOk=T[s]===tk[0]||T[s].endsWith(tk[0])||T[s]===tk[1]; if(!startOk) continue;
+      for(let e=s+Math.max(1,n-4);e<=Math.min(T.length-1,s+n+3);e++){
+        if(!(T[e]===tk[L1]||T[e].startsWith(tk[L1])||T[e]===tk[L1-1])) continue;
+        const win=T.slice(s,e+1), lc=lcsLen(tk,win);
+        if(n-lc>allow||win.length-lc>allow) continue;
+        const d=Math.abs(W[s].y-cy), len=win.length; if(near!=null&&d>near) continue; // most words matched, then the tightest span, then the nearest
+        if(!best||lc>best.lc||(lc===best.lc&&(len<best.len||(len===best.len&&d<best.d)))) best={lc,len,d,sc:lc/n,page:q,seg:W.slice(s,e+1)};
+      }
+    }
+  }
+  return best?{page:best.page,rects:rowsOf(best.seg),score:best.sc}:null;
+}
+async function reflowFind(text,m,pages,nT,cyHint){ // find the highlighted words in the new page even if lines wrap differently
   let toks=text.split(/\s+/).map(normW).filter(Boolean); if(!toks.length) return null;
   const tries=[[toks,false]]; if(toks.length>=4) tries.push([toks.slice(1,-1),true]);
-  const cy=(m.rect[1]+m.rect[3])/2;
+  const cy=cyHint!=null?cyHint:(m.rect[1]+m.rect[3])/2;
   for(const [tk,trimmed] of tries){
     if(tk.join(' ').length<6) continue;
     for(const q of [...new Set(pages)]){
@@ -806,9 +889,9 @@ async function reflowFind(text,m,pages,nT){ // find the highlighted words in the
       for(let k=0;k+tk.length<=W.length;k++){let ok=true;for(let j=0;j<tk.length;j++) if(!eq(W[k+j],j)){ok=false;break} if(ok) hits.push(k)}
       if(!hits.length) continue;
       hits.sort((a,b)=>Math.abs(W[a].y-cy)-Math.abs(W[b].y-cy));
-      const seg=W.slice(hits[0],hits[0]+tk.length), rows=[];
-      for(const w of seg){const r=rows.find(r=>Math.abs(r.y-w.y)<2); if(r){r.x=Math.min(r.x,w.x);r.x2=Math.max(r.x2,w.x2);r.yb=Math.min(r.yb,w.yb);r.y2=Math.max(r.y2,w.y2)} else rows.push({...w})}
-      return {page:q,rects:rows.map(r=>[r.x-0.5,r.yb,r.x2+0.5,r.y2+0.5]),trimmed,multi:hits.length>1};
+      let a=hits[0], b=hits[0]+tk.length; // a trimmed match: take back the edge words when they are the clipped ends of the old ones
+      if(trimmed){const f0=normW(toks[0]),fl=normW(toks[toks.length-1]); if(a>0&&normW(W[a-1].s).endsWith(f0)) a--; if(b<W.length&&normW(W[b].s).startsWith(fl)) b++}
+      return {page:q,rects:rowsOf(W.slice(a,b)),trimmed,multi:hits.length>1};
     }
   }
   return null;
@@ -857,7 +940,9 @@ function clipText(items,m){
     for(const i of items){ if(!inter(i,r)) continue;
       if(m.quads.length&&!(i.y<=cy+2&&i.y2>=cy-2)) continue; // same line as the quad
       const w=i.x2-i.x,n=i.s.length; if(w<=0){parts.push(i.s);continue}
-      parts.push(i.s.slice(Math.max(0,Math.round((r[0]-i.x)/w*n)),Math.min(n,Math.round((r[2]-i.x)/w*n))));
+      let a=n,b=0; // characters whose middle lies inside the highlight, by measured letter widths
+      for(let k=0;k<n;k++){const mid=i.x+w*(fracAt(i,k)+fracAt(i,k+1))/2; if(mid>=r[0]-0.5&&mid<=r[2]+0.5){if(k<a)a=k; b=k+1}}
+      if(b>a) parts.push(i.s.slice(a,b));
     }
   }
   return parts.join(' ').replace(/\s+/g,' ').trim();
@@ -865,7 +950,7 @@ function clipText(items,m){
 
 function esc(s){return s.replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
 function render(changed){
-  $('exampleTag').hidden=true;
+  $('reportSec').hidden=false; $('exampleTag').hidden=true;
   $('resTitle').textContent=files.old.name+' → '+files.new.name;
   const c=s=>results.filter(s).length;
   const set=(id,v)=>{$(id).textContent=v;$(id).parentElement.classList.toggle('lit',v>0)};
